@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BloomSprite2D</title>
+<style>
+:root{color-scheme:dark;--bg:#13121b;--panel:#201d2b;--line:#3c354e;--ink:#f7edf8;--muted:#c2b5cd;--rose:#f3ac97;--mint:#b9dfbc}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}main{max-width:1250px;margin:auto;padding:24px}
+header,.bar,.part-actions,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;padding-bottom:18px;border-bottom:1px solid var(--line)}
+h1{font-size:28px;margin:0;letter-spacing:-.045em;color:var(--rose)}h2{font-size:15px;margin:0 0 12px}
+button,select,input{font:inherit;color:inherit;background:#2b2538;border:1px solid #625773;border-radius:5px;padding:6px 9px}button{cursor:pointer}button:hover{border-color:var(--rose)}button[aria-pressed=true],.primary{background:var(--mint);color:#14221b;border-color:var(--mint)}
+.layout{display:grid;grid-template-columns:minmax(245px,1fr) minmax(300px,2fr);gap:18px;margin-top:18px;align-items:start}
+.panel,details{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}details{padding:9px;margin-bottom:8px;background:#272231}summary{cursor:pointer;font-weight:700}
+.part-actions{margin-top:10px}.part-actions select{flex:1;min-width:100px}label{display:inline-flex;align-items:center;gap:6px}input[type=number]{width:64px}#name{max-width:220px}.muted,small{color:var(--muted)}small{display:block;margin:8px 0}
+.stage{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+figure{margin:0;padding:10px;background:#171520;border:1px solid var(--line);border-radius:8px;text-align:center}figcaption{padding-bottom:8px;font-weight:700}
+canvas{display:block;width:100%;max-width:270px;margin:auto;image-rendering:pixelated;aspect-ratio:1;background:repeating-conic-gradient(#2b2638 0% 25%,#393249 0% 50%) 0 0/24px 24px}
+figure p{margin:7px 0 0;font-size:12px;min-height:2.5em}#status{min-height:1.5em;color:var(--rose);margin-bottom:0}#options{min-height:3em;margin-top:10px}.drop{outline:2px dashed var(--mint)}
+@media(max-width:700px){main{padding:12px}.layout{grid-template-columns:1fr}.stage{gap:6px}figure{padding:5px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>BloomSprite2D</h1><div class="actions"><button id="open">Open project JSON</button><button id="save">Save project JSON</button></div></header>
+<div class="layout">
+<section class="panel" aria-labelledby="parts-heading">
+<h2 id="parts-heading">Parts</h2>
+<div class="bar"><label>Working view <select id="view"><option value="top">Top-down</option><option value="side">Side view</option></select></label></div>
+<div id="options"></div><small>Drop a PNG onto a category to add a part. Select an existing part and use Replace PNG to add its other view or animation.</small>
+<div id="parts"></div>
+</section>
+<section class="panel" aria-labelledby="preview-heading">
+<h2 id="preview-heading">Preview</h2>
+<div class="bar">
+<label>Character <input id="name" maxlength="70" value="Forest familiar"></label>
+<label>Cell size <select id="size"><option>16</option><option>32</option><option>64</option></select></label>
+<label>Animation <select id="clip"><option value="idle">Idle</option><option value="walk">Walk</option></select></label>
+<button id="play" aria-pressed="true">Pause</button>
+</div>
+<div class="stage">
+<figure><figcaption>Top-down</figcaption><canvas id="top" width="16" height="16" aria-label="Top-down sprite"></canvas><p id="top-warning" class="muted"></p></figure>
+<figure><figcaption>Side view</figcaption><canvas id="side" width="16" height="16" aria-label="Side-view sprite"></canvas><p id="side-warning" class="muted"></p></figure>
+</div>
+<div class="actions"><button class="primary" data-export="top">Export top-down PNG</button><button class="primary" data-export="side">Export side-view PNG</button></div>
+<small>BloomStudio → Sprite → Import Animation Rows. Select the same cell size. Idle is row 1 and walk is row 2.</small>
+<p id="status" role="status"></p>
+</section>
+</div>
+</main>
+<script>
+'use strict';
+const views = ['top', 'side'];
+const clips = ['idle', 'walk'];
+const slots = ['Body', 'Head', 'Armor', 'Wings', 'Weapon'];
+const drawOrder = ['Wings', 'Body', 'Armor', 'Head', 'Weapon'];
+const palettes = new Map([['Original',0],['Warm',-35],['Cool',95],['Violet',185]]);
+const byId = id => document.getElementById(id);
+const makeCanvas = (width, height) => Object.assign(document.createElement('canvas'), {width, height});
+const makeImage = () => new Image();
+let nextId = 0;
+
+function demoStrip(patterns, colors, x, y) {
+  const canvas = makeCanvas(16 * patterns.length, 16);
+  const ctx = canvas.getContext('2d');
+  patterns.forEach((pattern, frame) => pattern.forEach((row, line) => {
+    Array.from(row).forEach((key, col) => {
+      if (!colors[key]) return;
+      ctx.fillStyle = colors[key];
+      ctx.fillRect(16 * frame + x + col, y + line, 1, 1);
+    });
+  }));
+  return canvas.toDataURL();
+}
+
+function demoCatalog() {
+  const palette = {d:'#26223b',g:'#6c9d83',h:'#aad8a1',r:'#ffad75',w:'#e0d6f9'};
+  const bodyFront = ['.dddd.','dghhgd','dggggd','.dggd.','.d..d.'];
+  const bodySide = ['..ddd.','.dghgd','.dgggd','..dgd.','..d.d.'];
+  const stepFront = ['.dddd.','dghhgd','dggggd','ddggd.','.d..dd'];
+  const stepSide = ['..ddd.','.dghgd','.dgggd','..dgd.','.d...d'];
+  const makePart = (id, name, top, side, x, y) => ({
+    id, name, images:{
+      top:{idle:{src:demoStrip([top],palette,x,y),x:0,y:0}},
+      side:{idle:{src:demoStrip([side],palette,x,y),x:0,y:0}}
+    }
+  });
+  const body = makePart('demo-body','Fern tunic',bodyFront,bodySide,5,9);
+  body.images.top.walk = {src:demoStrip([bodyFront,stepFront,bodyFront,stepFront],palette,5,9),x:0,y:0};
+  body.images.side.walk = {src:demoStrip([bodySide,stepSide,bodySide,stepSide],palette,5,9),x:0,y:0};
+  return {
+    Body:[body],
+    Head:[
+      makePart('demo-horns','Ember horns',['d......d','dd....dd','.dddddd.','dgghhggd','dgrggrgd','.dddddd.'],['.d....d.','.dd..dd.','..ddddd.','..dghhgd','..dgggrd','...dddd.'],4,3),
+      makePart('demo-moon','Moon mask',['..dddd..','.dwwwwd.','dwddddwd','dwwrwwwd','.dwwwwd.','..dddd..'],['..ddd...','.dwwwd..','.dwwwwd.','.dwwrwd.','..dwwd..','...dd...'],4,3)
+    ],
+    Armor:[],
+    Wings:[],
+    Weapon:[makePart('demo-wand','Spark wand',['..r.','..w.','.d..','d...'],['...r','..w.','.d..','d...'],11,8)]
+  };
+}
+
+function blankCatalog() {
+  return Object.fromEntries(slots.map(slot => [slot, []]));
+}
+
+let project = {
+  version:1, name:'Forest familiar', size:16, catalog:demoCatalog(),
+  selected:{Body:'demo-body',Head:'demo-horns',Weapon:'demo-wand'}
+};
+let view = 'top';
+let clip = 'idle';
+let playing = true;
+let currentFrame = 0;
+const cache = new Map();
+
+function cached(src) {
+  if (!cache.has(src)) {
+    const image = makeImage();
+    const ready = new Promise((resolve, reject) => {
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Could not read a PNG image.'));
+    });
+    ready.catch(() => {});
+    image.src = src;
+    cache.set(src, {image, ready});
+  }
+  return cache.get(src);
+}
+
+function validateStrip(image, size, rowLabel) {
+  if (image.height !== size || !image.width || image.width % size || image.width / size > 32) {
+    throw new Error(rowLabel + ' needs one horizontal row of 1–32 frames at ' + size + '×' + size + ' px.');
+  }
+}
+
+function selectedPart(slot) {
+  return project.catalog[slot].find(part => part.id === project.selected[slot]);
+}
+
+function activeLayers(whichView, whichClip) {
+  const parts = drawOrder.map(selectedPart).filter(Boolean);
+  return parts.map(part => {
+    const cells = part.images[whichView];
+    const record = cells?.[whichClip] || cells?.idle;
+    return {part, record, image:record ? cached(record.src).image : null};
+  });
+}
+
+function frameCount(layers) {
+  return Math.max(1, ...layers.map(layer => (layer.image?.naturalWidth || project.size) / project.size));
+}
+
+function renderFrame(ctx, layers, frame, destX = 0, destY = 0) {
+  for (const {part, record, image} of layers) {
+    if (!image?.complete || !image.naturalWidth) continue;
+    const size = project.size;
+    const count = image.naturalWidth / size;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(destX, destY, size, size);
+    ctx.clip();
+    const hue = palettes.get(part.palette) || 0;
+    if (hue) ctx.filter = 'hue-rotate(' + hue + 'deg)';
+    ctx.drawImage(image, (frame % count) * size, 0, size, size, destX + record.x, destY + record.y, size, size);
+    ctx.restore();
+  }
+}
+
+function preview() {
+  for (const which of views) {
+    const canvas = byId(which);
+    if (canvas.width !== project.size) canvas.width = canvas.height = project.size;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, project.size, project.size);
+    const layers = activeLayers(which, clip);
+    renderFrame(ctx, layers, currentFrame);
+    const missing = layers.filter(layer => !layer.record).map(layer => layer.part.name);
+    const hint = missing.length ? 'Missing ' + (which === 'top' ? 'top-down' : 'side') + ' art: ' + missing.join(', ')
+      : layers.length ? frameCount(layers) + ' frame(s)' : 'Select a part to preview';
+    if (byId(which + '-warning').textContent !== hint) byId(which + '-warning').textContent = hint;
+  }
+}
+
+function status(message) {
+  byId('status').textContent = message;
+}
+
+function button(label, action) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.textContent = label;
+  el.addEventListener('click', action);
+  return el;
+}
+
+function chooseFile(accept, action) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = accept;
+  input.addEventListener('change', () => { if (input.files[0]) action(input.files[0]); });
+  input.click();
+}
+
+function readPng(file) {
+  if (file.size > 1024 * 1024) return Promise.reject(new Error('Choose a PNG under 1 MB.'));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (!String(reader.result).startsWith('data:image/png;base64,')) reject(new Error('Choose a PNG file.'));
+      else resolve(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Could not open the PNG.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadPart(slot, file, existing) {
+  const targetProject = project;
+  const targetView = view;
+  const targetClip = clip;
+  try {
+    const src = await readPng(file);
+    validateStrip(await cached(src).ready, targetProject.size, file.name);
+    if (project !== targetProject) throw new Error('The project changed during import. Try again.');
+    const part = existing || {id:'part-' + Date.now() + '-' + nextId++, name:file.name.replace(/\.png$/i,''), images:{}};
+    part.images[targetView] ||= {};
+    const previous = part.images[targetView][targetClip];
+    part.images[targetView][targetClip] = {src,x:previous?.x || 0,y:previous?.y || 0};
+    if (!existing) project.catalog[slot].push(part);
+    project.selected[slot] = part.id;
+    buildParts();
+    preview();
+    status(part.name + ' loaded into ' + targetView + ' ' + targetClip + '.');
+  } catch (error) {
+    status(error.message);
+  }
+}
+
+function buildParts() {
+  const root = byId('parts');
+  const openSlots = new Set([...root.querySelectorAll('details[open]')].map(item => item.dataset.slot));
+  if (!root.childElementCount) { openSlots.add('Body'); openSlots.add('Head'); }
+  root.replaceChildren();
+  byId('options').textContent = 'Editing ' + (view === 'top' ? 'top-down' : 'side view') + ' · ' + clip;
+  for (const slot of slots) {
+    const details = document.createElement('details');
+    details.dataset.slot = slot;
+    details.open = openSlots.has(slot);
+    const summary = document.createElement('summary');
+    const part = selectedPart(slot);
+    summary.textContent = slot + (part ? ' · ' + part.name : '');
+    const actions = document.createElement('div');
+    actions.className = 'part-actions';
+    const picker = document.createElement('select');
+    picker.setAttribute('aria-label', slot);
+    picker.add(new Option('None', ''));
+    for (const choice of project.catalog[slot]) picker.add(new Option(choice.name, choice.id));
+    picker.value = part?.id || '';
+    picker.addEventListener('change', () => {
+      project.selected[slot] = picker.value;
+      buildParts();
+      preview();
+    });
+    actions.append(picker, button('Add PNG', () => chooseFile('.png,image/png', file => loadPart(slot,file,null))));
+    if (part) actions.append(button('Replace PNG', () => chooseFile('.png,image/png', file => loadPart(slot,file,part))));
+    details.append(summary, actions);
+    if (part) {
+      const row = document.createElement('div');
+      row.className = 'part-actions';
+      const label = document.createElement('label');
+      label.textContent = 'Colors';
+      const palette = document.createElement('select');
+      for (const name of palettes.keys()) palette.add(new Option(name, name));
+      palette.value = part.palette || 'Original';
+      palette.addEventListener('change', () => { part.palette = palette.value; preview(); });
+      label.append(palette);
+      row.append(label);
+      details.append(row);
+    }
+    const image = part?.images[view]?.[clip];
+    if (part && !image) {
+      const hint = document.createElement('small');
+      hint.textContent = part.images[view]?.idle ? 'Using the idle layer for this animation.' : 'Add this view with Replace PNG.';
+      details.append(hint);
+    }
+    if (image) {
+      const position = document.createElement('div');
+      position.className = 'part-actions';
+      for (const axis of ['x','y']) {
+        const label = document.createElement('label');
+        label.textContent = axis.toUpperCase();
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = -project.size;
+        input.max = project.size;
+        input.value = image[axis];
+        input.addEventListener('change', () => {
+          image[axis] = Math.max(-project.size,Math.min(project.size,Math.trunc(Number(input.value) || 0)));
+          input.value = image[axis];
+          preview();
+        });
+        label.append(input);
+        position.append(label);
+      }
+      details.append(position);
+    }
+    details.addEventListener('dragover', event => {
+      event.preventDefault();
+      details.classList.add('drop');
+    });
+    details.addEventListener('dragleave', () => details.classList.remove('drop'));
+    details.addEventListener('drop', event => {
+      event.preventDefault();
+      details.classList.remove('drop');
+      if (event.dataTransfer.files[0]) loadPart(slot,event.dataTransfer.files[0],null);
+    });
+    root.append(details);
+  }
+}
+
+function filename() {
+  return project.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'character';
+}
+
+function download(blob, name) {
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+async function exportSheet(which) {
+  try {
+    if (!selectedPart('Body')) throw new Error('Select a body before exporting.');
+    const targetProject = project;
+    const exportName = filename();
+    const rows = clips.map(animation => activeLayers(which,animation));
+    const records = rows.flat();
+    const missing = records.find(layer => !layer.record);
+    if (missing) throw new Error('Add ' + which + ' art for ' + missing.part.name + ' before exporting.');
+    await Promise.all(records.map(layer => cached(layer.record.src).ready));
+    if (project !== targetProject) throw new Error('The project changed during export. Try again.');
+    const size = project.size;
+    const counts = rows.map(frameCount);
+    const canvas = makeCanvas(Math.max(...counts) * size, rows.length * size);
+    const ctx = canvas.getContext('2d');
+    rows.forEach((layers, row) => {
+      for (let frame = 0; frame < counts[row]; frame++) renderFrame(ctx,layers,frame,frame * size,row * size);
+      const pixels = ctx.getImageData(0,row * size,canvas.width,size).data;
+      if (!pixels.some((channel, index) => index % 4 === 3 && channel >= 128)) {
+        throw new Error(clips[row] + ' has no visible art inside the frame.');
+      }
+    });
+    canvas.toBlob(blob => {
+      if (!blob) { status('The PNG could not be exported.'); return; }
+      download(blob, exportName + '-' + which + '-' + size + 'px.png');
+      status('PNG exported. Import as ' + size + '×' + size + ' animation rows in BloomStudio.');
+    }, 'image/png');
+  } catch (error) {
+    status(error.message);
+  }
+}
+
+async function openProject(file) {
+  try {
+    if (file.size > 20 * 1024 * 1024) throw new Error('Choose a project under 20 MB.');
+    const next = JSON.parse(await file.text());
+    if (next?.version !== 1 || ![16,32,64].includes(next.size) || typeof next.name !== 'string') {
+      throw new Error('This is not a BloomSprite2D project.');
+    }
+    const catalog = blankCatalog();
+    const pending = [];
+    for (const slot of slots) {
+      if (!Array.isArray(next.catalog?.[slot])) throw new Error('Invalid part library.');
+      const ids = new Set();
+      for (const part of next.catalog[slot]) {
+        if (typeof part?.id !== 'string' || typeof part.name !== 'string' || ids.has(part.id)) throw new Error('Invalid part.');
+        ids.add(part.id);
+        const clean = {id:part.id,name:part.name,images:{},palette:palettes.has(part.palette) ? part.palette : 'Original'};
+        for (const which of views) {
+          for (const motion of clips) {
+            const record = part.images?.[which]?.[motion];
+            if (!record) continue;
+            if (typeof record.src !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(record.src)) {
+              throw new Error('A part is missing its embedded PNG.');
+            }
+            clean.images[which] ||= {};
+            clean.images[which][motion] = {
+              src:record.src,
+              x:Math.max(-next.size,Math.min(next.size,Math.trunc(Number(record.x) || 0))),
+              y:Math.max(-next.size,Math.min(next.size,Math.trunc(Number(record.y) || 0)))
+            };
+            pending.push(cached(record.src).ready.then(image => validateStrip(image,next.size,part.name)));
+          }
+        }
+        catalog[slot].push(clean);
+      }
+    }
+    await Promise.all(pending);
+    project = {version:1,size:next.size,name:next.name,catalog,selected:Object.fromEntries(
+      slots.map(slot => [slot,catalog[slot].some(part => part.id === next.selected?.[slot]) ? next.selected[slot] : ''])
+    )};
+    byId('size').value = project.size;
+    byId('name').value = project.name;
+    currentFrame = 0;
+    buildParts();
+    preview();
+    status('Project opened.');
+  } catch (error) {
+    status(error.message);
+  }
+}
+
+byId('open').addEventListener('click', () => chooseFile('.json',openProject));
+byId('save').addEventListener('click', () => download(new Blob([JSON.stringify(project,null,2)],{type:'application/json'}),filename() + '.bloomsprite.json'));
+byId('name').addEventListener('input', event => project.name = event.target.value);
+byId('size').addEventListener('change', event => {
+  const size = Number(event.target.value);
+  if (slots.some(slot => project.catalog[slot].some(part => !part.id.startsWith('demo-')))) {
+    event.target.value = project.size;
+    status('This project already has custom parts. Save it and reopen the app to start a project at a different size.');
+    return;
+  }
+  project.size = size;
+  project.catalog = size === 16 ? demoCatalog() : blankCatalog();
+  project.selected = size === 16 ? {Body:'demo-body',Head:'demo-horns',Weapon:'demo-wand'} : {};
+  buildParts();
+  preview();
+  status('Cell size set to ' + size + '×' + size + '.');
+});
+byId('view').addEventListener('change', event => { view = event.target.value; buildParts(); });
+byId('clip').addEventListener('change', event => { clip = event.target.value; currentFrame = 0; buildParts(); preview(); });
+byId('play').addEventListener('click', event => {
+  playing = !playing;
+  event.target.setAttribute('aria-pressed', String(playing));
+  event.target.textContent = playing ? 'Pause' : 'Play';
+});
+document.querySelectorAll('[data-export]').forEach(el => el.addEventListener('click', () => exportSheet(el.dataset.export)));
+buildParts();
+preview();
+setInterval(() => { if (playing) currentFrame++; preview(); }, 135);
+</script>
+</body>
+</html>
+
